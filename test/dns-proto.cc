@@ -535,15 +535,29 @@ void PushInt16(std::vector<byte>* data, int value) {
 
 std::vector<byte> EncodeString(const std::string &name) {
   std::vector<byte> data;
-  std::stringstream ss(name);
-  std::string label;
-  // TODO: cope with escapes
-  while (std::getline(ss, label, '.')) {
-    /* Label length of 0 indicates the end, and we always push an end
-     * terminator, so don't do it twice */
-    if (label.length() == 0)
-      break;
-    data.push_back((byte)label.length());
+  std::vector<byte> label;
+  for (size_t i = 0; i < name.size(); i++) {
+    if (name[i] == '\\' && i + 3 < name.size() && isdigit(name[i + 1])) {
+      // \DDD
+      label.push_back((byte)std::stoi(name.substr(i + 1, 3)));
+      i += 3;
+    } else if (name[i] == '\\' && i + 1 < name.size()) {
+      // \X
+      label.push_back((byte)name[++i]);
+    } else if (name[i] == '.') {
+      /* Label length of 0 indicates the end, and we always push an end
+       * terminator, so don't do it twice */
+      if (label.empty())
+        break;
+      data.push_back((byte)label.size());
+      data.insert(data.end(), label.begin(), label.end());
+      label.clear();
+    } else {
+      label.push_back((byte)name[i]);
+    }
+  }
+  if (!label.empty()) {
+    data.push_back((byte)label.size());
     data.insert(data.end(), label.begin(), label.end());
   }
   data.push_back(0);

@@ -512,6 +512,17 @@ static ares_bool_t ai_has_ipv4(struct ares_addrinfo *ai)
   return ARES_FALSE;
 }
 
+static ares_bool_t last_name_is_single_label(const struct host_query *hquery)
+{
+  size_t cnt = 0;
+
+  if (ares_name_label_cnt(hquery->names[hquery->next_name_idx - 1], &cnt,
+                          NULL) != ARES_SUCCESS) {
+    return ARES_FALSE; /* LCOV_EXCL_LINE: OutOfMemory */
+  }
+  return cnt == 1 ? ARES_TRUE : ARES_FALSE;
+}
+
 static void host_callback(void *arg, ares_status_t status, size_t timeouts,
                           const ares_dns_record_t *dnsrec)
 {
@@ -577,8 +588,7 @@ static void host_callback(void *arg, ares_status_t status, size_t timeouts,
       }
       next_lookup(hquery, hquery->nodata_cnt ? ARES_ENODATA : status);
     } else if ((status == ARES_ESERVFAIL || status == ARES_EREFUSED) &&
-               ares_name_label_cnt(hquery->names[hquery->next_name_idx - 1]) ==
-                 1) {
+               last_name_is_single_label(hquery)) {
       /* Issue #852, systemd-resolved may return SERVFAIL or REFUSED on a
        * single label domain name. */
       next_lookup(hquery, hquery->nodata_cnt ? ARES_ENODATA : status);

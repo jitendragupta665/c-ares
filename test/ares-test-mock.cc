@@ -2077,6 +2077,45 @@ TEST_P(MockChannelTest, SearchDomains) {
   EXPECT_EQ("{'www.third.gov' aliases=[] addrs=[2.3.4.5]}", ss.str());
 }
 
+// An escaped dot is part of a label, so these names have a single label and
+// aren't fully qualified.  They need to be searched before they're tried as-is.
+TEST_P(MockChannelTest, SearchEscapedDot) {
+  struct {
+    const char *name;
+    const char *sent;
+  } cases[] = {
+    { "a\\.b",   "a\\.b.first.com" },
+    { "a\\046b", "a\\.b.first.com" },
+    { "a\\.",    "a\\..first.com"  },
+  };
+
+  for (const auto &c : cases) {
+    DNSPacket rsp;
+    rsp.set_response().set_aa()
+      .add_question(new DNSQuestion(c.sent, T_A))
+      .add_answer(new DNSARR(c.sent, 0x0200, {1, 2, 3, 4}));
+    // Any other request, such as one for the name as-is, is unexpected
+    EXPECT_CALL(server_, OnRequest(c.sent, T_A))
+      .WillOnce(SetReply(&server_, &rsp));
+
+    ares_dns_record_t *dnsrec = nullptr;
+    EXPECT_EQ(ARES_SUCCESS,
+              ares_dns_record_create(&dnsrec, 0, ARES_FLAG_RD, ARES_OPCODE_QUERY,
+                                     ARES_RCODE_NOERROR));
+    EXPECT_EQ(ARES_SUCCESS,
+              ares_dns_record_query_add(dnsrec, c.name, ARES_REC_TYPE_A,
+                                        ARES_CLASS_IN));
+    QueryResult result;
+    EXPECT_EQ(ARES_SUCCESS,
+              ares_search_dnsrec(channel_, dnsrec, QueryCallback, &result));
+    ares_dns_record_destroy(dnsrec);
+    Process();
+    EXPECT_TRUE(result.done_);
+    EXPECT_EQ(ARES_SUCCESS, result.status_);
+    testing::Mock::VerifyAndClearExpectations(&server_);
+  }
+}
+
 #ifdef HAVE_CONTAINER
 // Issue #852
 class ContainedMockChannelSysConfig

@@ -110,6 +110,7 @@ static void search_callback(void *arg, ares_status_t status, size_t timeouts,
 
   ares_status_t        mystatus;
   ares_bool_t          skip_cleanup = ARES_FALSE;
+  size_t               label_cnt    = 0;
 
   squery->timeouts += timeouts;
 
@@ -129,7 +130,13 @@ static void search_callback(void *arg, ares_status_t status, size_t timeouts,
     case ARES_EREFUSED:
       /* Issue #852, systemd-resolved may return SERVFAIL or REFUSED on a
        * single label domain name. */
-      if (ares_name_label_cnt(squery->names[squery->next_name_idx - 1]) != 1) {
+      status = ares_name_label_cnt(squery->names[squery->next_name_idx - 1],
+                                   &label_cnt, NULL);
+      if (status != ARES_SUCCESS) {
+        end_squery(squery, status, NULL); /* LCOV_EXCL_LINE: OutOfMemory */
+        return;                           /* LCOV_EXCL_LINE: OutOfMemory */
+      }
+      if (label_cnt != 1) {
         end_squery(squery, mystatus, dnsrec);
         return;
       }
@@ -166,42 +173,41 @@ static void search_callback(void *arg, ares_status_t status, size_t timeouts,
   end_squery(squery, mystatus, NULL);
 }
 
-/* Determine if the domain should be looked up as-is, or if it is eligible
- * for search by appending domains */
-static ares_bool_t ares_search_eligible(const ares_channel_t *channel,
-                                        const char           *name)
+ares_status_t ares_name_label_cnt(const char *name, size_t *cnt,
+                                  ares_bool_t *ends_in_dot)
 {
-  size_t len = ares_strlen(name);
+  ares_buf_t   *buf;
+  unsigned char c;
+  size_t        len   = ares_strlen(name);
+  size_t        ndots = 0;
+  ares_bool_t   isdot = ARES_FALSE;
 
-  /* Name ends in '.', cannot search */
-  if (len && name[len - 1] == '.') {
-    return ARES_FALSE;
-  }
-
-  if (channel->flags & ARES_FLAG_NOSEARCH) {
-    return ARES_FALSE;
-  }
-
-  return ARES_TRUE;
-}
-
-size_t ares_name_label_cnt(const char *name)
-{
-  const char *p;
-  size_t      ndots = 0;
-
-  if (name == NULL) {
-    return 0;
-  }
-
-  for (p = name; p != NULL && *p != 0; p++) {
-    if (*p == '.') {
-      ndots++;
+  if (len != 0) {
+    buf = ares_buf_create_const((const unsigned char *)name, len);
+    if (buf == NULL) {
+      return ARES_ENOMEM; /* LCOV_EXCL_LINE: OutOfMemory */
     }
+
+    while (ares_buf_fetch_bytes(buf, &c, 1) == ARES_SUCCESS) {
+      isdot = (c == '.') ? ARES_TRUE : ARES_FALSE;
+      if (isdot) {
+        ndots++;
+      } else if (c == '\\') {
+        /* RFC 1035 5.1: "\X" is the character X without its special meaning.
+         * Only the first digit of "\DDD" is skipped, the others aren't special.
+         * A malformed escape is rejected when the query is created. */
+        ares_buf_consume(buf, 1);
+      }
+    }
+    ares_buf_destroy(buf);
   }
 
   /* Label count is 1 greater than ndots */
-  return ndots + 1;
+  *cnt = ndots + 1;
+  if (ends_in_dot != NULL) {
+    *ends_in_dot = isdot;
+  }
+  return ARES_SUCCESS;
 }
 
 ares_status_t ares_search_name_list(const ares_channel_t *channel,
@@ -212,6 +218,7 @@ ares_status_t ares_search_name_list(const ares_channel_t *channel,
   ares_array_t *list     = NULL;
   ares_buf_t   *buf      = NULL;
   char         *entry    = NULL;
+  ares_bool_t   is_fqdn  = ARES_FALSE;
   size_t        ndots    = 0;
   size_t        i;
 
@@ -238,8 +245,16 @@ ares_status_t ares_search_name_list(const ares_channel_t *channel,
     goto done;
   }
 
-  /* See if searching is eligible at all, if not, look up as-is only */
-  if (!ares_search_eligible(channel, name)) {
+  /* Count the number of dots in name, 1 less than label count */
+  status = ares_name_label_cnt(name, &ndots, &is_fqdn);
+  if (status != ARES_SUCCESS) {
+    goto done; /* LCOV_EXCL_LINE: OutOfMemory */
+  }
+  ndots--;
+
+  /* See if searching is eligible at all, if not, look up as-is only.  A name
+   * which ends in '.' can't be searched. */
+  if (is_fqdn || (channel->flags & ARES_FLAG_NOSEARCH)) {
     entry = ares_strdup(name);
     if (entry == NULL) {
       status = ARES_ENOMEM;
@@ -250,12 +265,6 @@ ares_status_t ares_search_name_list(const ares_channel_t *channel,
       entry = NULL;
     }
     goto done;
-  }
-
-  /* Count the number of dots in name, 1 less than label count */
-  ndots = ares_name_label_cnt(name);
-  if (ndots > 0) {
-    ndots--;
   }
 
   /* Reserve space for the bare name and all suffixes. Only searches

@@ -371,8 +371,18 @@ ares_status_t ares_requeue_query(ares_query_t *query, const ares_timeval_t *now,
                                  ares_dns_record_t *dnsrec,
                                  ares_array_t     **requeue);
 
-/*! Count the number of labels (dots+1) in a domain */
-size_t ares_name_label_cnt(const char *name);
+/*! Count the number of labels (dots+1) in a domain in its presentation form.
+ *  An escaped dot is part of a label, not a separator (RFC 1035 5.1).
+ *
+ *  \param[in]  name        Domain name
+ *  \param[out] cnt         Number of labels.  A trailing separator counts as
+ *                          well, so this is 2 for "example.".
+ *  \param[out] ends_in_dot Optional.  Whether the name ends in a separator,
+ *                          which means it's fully qualified.
+ *  \return ARES_SUCCESS or ARES_ENOMEM
+ */
+ares_status_t ares_name_label_cnt(const char *name, size_t *cnt,
+                                  ares_bool_t *ends_in_dot);
 
 /*! Retrieve a list of names to use for searching.  The first successful
  *  query in the list wins.  This function also uses the HOSTSALIASES file
